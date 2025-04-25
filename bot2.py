@@ -326,56 +326,55 @@ async def cancel_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 # --- 消息处理 ---
 async def handle_group_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """处理群组消息，检测关键字并回复"""
+    """最终版群组消息处理"""
     if not update.message or not update.message.text:
         return
 
-    # 调试日志
-    logger.debug(f"当前关键词库: {json.dumps(keyword_responses, ensure_ascii=False)}")
-
     original_text = update.message.text
-    message_text = original_text.lower()
-    user = update.message.from_user
-    chat_id = update.message.chat_id
+    logger.debug(f"原始消息: {original_text}")
 
-    # 构建关键词列表（兼容中英文逗号，去重）
+    # 加载关键词并排序（确保文件编码为UTF-8）
+    try:
+        with open(KEYWORDS_FILE, 'r', encoding='utf-8') as f:
+            keyword_responses = json.load(f)
+    except Exception as e:
+        logger.error(f"加载关键词失败: {e}")
+        return
+
+    # 构建关键词列表（支持中英文逗号）
     all_keywords = []
     for keyword_entry, reply in keyword_responses.items():
-        keywords = [
-            kw.strip().lower()
-            for kw in re.split(r'[,，]', keyword_entry)
-            if kw.strip()
-        ]
-        all_keywords.extend([(kw, reply) for kw in keywords])
+        keywords = [kw.strip() for kw in re.split(r'[,，]', keyword_entry) if kw.strip()]
+        all_keywords.extend([(kw.lower(), reply) for kw in keywords])
 
-    # 按长度降序排序
-    all_keywords.sort(key=lambda x: -len(x[0]))
-    logger.debug(f"关键词匹配顺序: {[kw[0] for kw in all_keywords]}")
+    # 按长度降序排序（中文优先）
+    all_keywords.sort(key=lambda x: (-len(x[0]), x[0]))
 
-    matched_replies = set()
+    # 中文友好的匹配模式
+    chinese_boundary = r'[\s,，、。！？!?\.\】\)\]〉》」』】〕〗〙〛〉》」\'"`~@#$%^&*\-+=:;<>]'
+    pattern_template = rf'(^|{chinese_boundary}){{0}}(?=$|{chinese_boundary})'
 
+    matched_reply = None
     for keyword, reply in all_keywords:
-        # 智能边界检测：允许关键词前后为标点/空格/开头结尾
+        # 动态构建正则模式（包含完整关键词）
         pattern = re.compile(
-            rf'(^|[\s,，.。!！?？]){re.escape(keyword)}($|[\s,，.。!！?？])',
+            pattern_template.format(re.escape(keyword)),
             re.IGNORECASE
         )
 
-        if pattern.search(original_text):
-            matched_replies.add(reply)
-            logger.info(f"匹配成功: '{keyword}' → '{reply}'")
-            break  # 匹配最长关键词后停止（避免短关键词重复匹配）
+        if pattern.search(original_text.lower()):
+            matched_reply = reply
+            logger.info(f"匹配成功: 【{keyword}】→【{reply}】")
+            break
 
-    # 发送回复
-    if matched_replies:
-        reply_text = f"{user.mention_markdown_v2()} {next(iter(matched_replies))}"
+    if matched_reply:
         try:
-            await update.message.reply_markdown_v2(reply_text)
+            await update.message.reply_text(
+                f"{update.message.from_user.mention_markdown_v2()} {matched_reply}",
+                parse_mode=ParseMode.MARKDOWN_V2
+            )
         except Exception as e:
-            logger.error(f"回复失败: {e}")
-            await context.bot.send_message(chat_id=chat_id, text=reply_text)
-    else:
-        logger.debug("未匹配任何关键词")
+            await update.message.reply_text(matched_reply)
 
 
 async def handle_new_chat_members(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
