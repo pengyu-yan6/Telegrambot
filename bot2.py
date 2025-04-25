@@ -14,6 +14,7 @@ from telegram.ext import (
     ConversationHandler,
 )
 from telegram.constants import ChatType, ParseMode
+from typing import Dict, List
 
 # 加载 .env 文件
 load_dotenv()
@@ -325,49 +326,82 @@ async def cancel_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 
 # --- 消息处理 ---
-async def handle_group_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """最终版群组消息处理"""
+class KeywordMatcher:
+    def __init__(self):
+        self.keyword_map = {}
+        self.compiled_patterns = []
+
+    def load_keywords(self, keyword_entries):
+        """中文优化版关键词加载"""
+        self.keyword_map.clear()
+        self.compiled_patterns = []
+
+        # 提取所有关键词并排序（长→短）
+        all_keywords = []
+        for entry, reply in keyword_entries.items():
+            for kw in re.split(r'[,，]', entry):
+                if kw := kw.strip():
+                    all_keywords.append((kw, reply))
+
+        # 按长度降序+字典序排序
+        all_keywords.sort(key=lambda x: (-len(x[0]), x[0]))
+
+        # 构建中文友好的正则模式
+        for kw, reply in all_keywords:
+            # 中文专用边界检测：前面不能是中文/英文/数字，后面同理
+            pattern = re.compile(
+                rf'(?<![a-zA-Z0-9\u4e00-\u9fa5]){re.escape(kw)}(?![a-zA-Z0-9\u4e00-\u9fa5])',
+                re.IGNORECASE
+            )
+            self.compiled_patterns.append((pattern, reply))
+            self.keyword_map[kw.lower()] = reply
+
+    def match(self, text):
+        """执行匹配（返回首个匹配结果）"""
+        text_lower = text.lower()
+        for pattern, reply in self.compiled_patterns:
+            if pattern.search(text_lower):
+                # 二次验证确保不是子串（针对中文）
+                match = pattern.search(text_lower)
+                start, end = match.span()
+
+                # 获取匹配的原文（保留大小写）
+                matched_text = text[start:end]
+
+                # 精确验证是否为独立词汇
+                prev_valid = (start == 0) or not (
+                            text[start - 1].isalpha() or text[start - 1].isdigit() or '\u4e00' <= text[
+                        start - 1] <= '\u9fa5')
+                next_valid = (end == len(text)) or not (
+                            text[end].isalpha() or text[end].isdigit() or '\u4e00' <= text[end] <= '\u9fa5')
+
+                if prev_valid and next_valid:
+                    return reply
+        return None
+
+
+# 全局匹配器实例
+keyword_matcher = KeywordMatcher()
+
+
+async def handle_group_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.message.text:
         return
 
-    original_text = update.message.text
-    logger.debug(f"原始消息: {original_text}")
+    # 初始化匹配器（启动时或热更新时调用）
+    if not keyword_matcher.keyword_map:
+        try:
+            with open(KEYWORDS_FILE, 'r', encoding='utf-8') as f:
+                keyword_matcher.load_keywords(json.load(f))
+                logger.debug("关键词库热加载完成")
+        except Exception as e:
+            logger.error(f"关键词加载失败: {e}")
 
-    # 加载关键词并排序（确保文件编码为UTF-8）
-    try:
-        with open(KEYWORDS_FILE, 'r', encoding='utf-8') as f:
-            keyword_responses = json.load(f)
-    except Exception as e:
-        logger.error(f"加载关键词失败: {e}")
-        return
-
-    # 构建关键词列表（支持中英文逗号）
-    all_keywords = []
-    for keyword_entry, reply in keyword_responses.items():
-        keywords = [kw.strip() for kw in re.split(r'[,，]', keyword_entry) if kw.strip()]
-        all_keywords.extend([(kw.lower(), reply) for kw in keywords])
-
-    # 按长度降序排序（中文优先）
-    all_keywords.sort(key=lambda x: (-len(x[0]), x[0]))
-
-    # 中文友好的匹配模式
-    chinese_boundary = r'[\s,，、。！？!?\.\】\)\]〉》」』】〕〗〙〛〉》」\'"`~@#$%^&*\-+=:;<>]'
-    pattern_template = rf'(^|{chinese_boundary}){{0}}(?=$|{chinese_boundary})'
-
-    matched_reply = None
-    for keyword, reply in all_keywords:
-        # 动态构建正则模式（包含完整关键词）
-        pattern = re.compile(
-            pattern_template.format(re.escape(keyword)),
-            re.IGNORECASE
-        )
-
-        if pattern.search(original_text.lower()):
-            matched_reply = reply
-            logger.info(f"匹配成功: 【{keyword}】→【{reply}】")
-            break
+    # 执行匹配
+    matched_reply = keyword_matcher.match(update.message.text)
 
     if matched_reply:
+        logger.info(f"精准命中: {update.message.text} → {matched_reply}")
         try:
             await update.message.reply_text(
                 f"{update.message.from_user.mention_markdown_v2()} {matched_reply}",
