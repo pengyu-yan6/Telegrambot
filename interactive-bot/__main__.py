@@ -123,18 +123,27 @@ async def send_contact_card(
     chat_id, message_thread_id, user: User, update: Update, context: ContextTypes
 ):
     buttons = []
+    # 统一使用 tg://user?id=xxx 格式的链接，确保总是跳转到聊天窗口
+    user_link = f"tg://user?id={user.id}" # <--- 这个链接格式会打开聊天窗口
+
+    # 根据用户名是否存在确定按钮文本
+    if user.username:
+        contact_button_text = "👤 直接联络"
+    else:
+        contact_button_text = "👤 开始对话" # 提示用户没有设置用户名
+
     buttons.append(
         [
             InlineKeyboardButton(
                 f"{'🏆 高级会员' if user.is_premium else '✈️ 普通会员' }",
-                url=f"https://t.me/{user.username}"
+                url=user_link, # <--- 按钮使用这个链接
             )
         ]
     )
-    if user.username:
-        buttons.append(
-            [InlineKeyboardButton("👤 直接联络", url=f"https://t.me/{user.username}")]
-        )
+    # 总是添加联络按钮，使用统一的聊天链接
+    buttons.append(
+        [InlineKeyboardButton(contact_button_text, url=user_link)] # <--- 按钮使用这个链接
+    )
 
     user_photo = await context.bot.get_user_profile_photos(user.id)
 
@@ -143,19 +152,21 @@ async def send_contact_card(
         await context.bot.send_photo(
             chat_id,
             photo=pic,
+            # mention_html 生成的链接也是 tg://user?id=... 格式
             caption=f"👤 {mention_html(user.id, user.first_name)}\n\n📱 {user.id}\n\n🔗 @{user.username if user.username else '无'}",
             message_thread_id=message_thread_id,
             reply_markup=InlineKeyboardMarkup(buttons),
             parse_mode="HTML",
         )
     else:
-        await context.bot.send_contact(
+        # 对于没有头像的用户，发送文本消息和按钮，而不是 send_contact
+        await context.bot.send_message(
             chat_id,
-            phone_number="11111",
-            first_name=user.first_name,
-            last_name=user.last_name,
+             # mention_html 生成的链接也是 tg://user?id=... 格式
+            text=f"用户信息:\n👤 {mention_html(user.id, user.first_name)}\n📱 {user.id}\n🔗 @{user.username if user.username else '无'}\n\n该用户未设置头像。",
             message_thread_id=message_thread_id,
-            reply_markup=InlineKeyboardMarkup(buttons),
+            reply_markup=InlineKeyboardMarkup(buttons), # 使用修正后的按钮
+            parse_mode="HTML",
         )
 
 
